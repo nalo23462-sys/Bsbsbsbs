@@ -1,0 +1,73 @@
+# language: YAML, file: .github/workflows/build-ipa.yml
+name: build-discord-tweak-ipa
+
+on:
+  workflow_dispatch:
+    inputs:
+      discord_ipa_url:
+        description: "Direct URL to decrypted Discord IPA (arm64, iOS 15+)"
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Theos
+        uses: Randomblock1/theos-action@v1
+
+      - name: Build tweak .deb
+        run: |
+          make clean
+          make package FINALPACKAGE=1
+          ls -l packages/
+
+      - name: Resolve deb path
+        id: deb
+        run: |
+          DEB=$(ls packages/*.deb | head -n1)
+          echo "path=$DEB" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiscordTweak-deb
+          path: ${{ steps.deb.outputs.path }}
+
+      - name: Fetch ElleKit libsubstrate
+        run: |
+          URL=$(curl -s https://api.github.com/repos/tealbathingsuit/ellekit/releases/latest \
+                | python3 -c "import sys,json;d=json.load(sys.stdin);print([a['browser_download_url'] for a in d['assets'] if a['name'].endswith('.deb')][0])")
+          echo "ellekit: $URL"
+          curl -L --fail -o ellekit.deb "$URL"
+          brew install dpkg >/dev/null 2>&1 || true
+          dpkg-deb -x ellekit.deb ellekit_out
+          SUB=$(find ellekit_out -name 'libsubstrate.dylib' | head -n1)
+          if [ -z "$SUB" ]; then SUB=$(find ellekit_out -name 'libellekit.dylib' | head -n1); fi
+          if [ -z "$SUB" ]; then echo "no substrate dylib found"; find ellekit_out -type f; exit 1; fi
+          cp -L "$SUB" libsubstrate.dylib
+          ls -l libsubstrate.dylib
+
+      - name: Download decrypted Discord IPA
+        run: curl -L --fail "${{ inputs.discord_ipa_url }}" -o Discord.ipa
+
+      - name: Install Cyan
+        run: |
+          python3 -m venv .venv
+          . .venv/bin/activate
+          pip install --upgrade pip
+          pip install git+https://github.com/asdfzxcvbn/Cyan.git
+
+      - name: Inject tweak
+        run: |
+          . .venv/bin/activate
+          DEB="${{ steps.deb.outputs.path }}"
+          cyan -h || true
+          cyan -i Discord.ipa -o Discord_Tweaked.ipa -f "$DEB" -l libsubstrate.dylib
+          ls -l Discord_Tweaked.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Discord_Tweaked_IPA
+          path: Discord_Tweaked.ipa
