@@ -12,6 +12,7 @@ jobs:
       HOMEBREW_NO_INSTALL_CLEANUP: 1
       HOMEBREW_NO_ENV_HINTS: 1
       IPA_URL: ${{ secrets.DISCORD_IPA_URL }}
+      GH_TOKEN: ${{ github.token }}
 
     steps:
       - name: Checkout
@@ -52,26 +53,40 @@ jobs:
           set -euo pipefail
           mkdir -p layout/usr/lib
           python3 - <<'PY'
-          import json, urllib.request
-          req = urllib.request.Request(
-              "https://api.github.com/repos/evelyneee/ellekit/releases/latest",
-              headers={"User-Agent": "curl"})
-          d = json.load(urllib.request.urlopen(req))
-          assets = d.get("assets", [])
-          dy = [a["browser_download_url"] for a in assets if "substrate" in a["name"].lower() and a["name"].endswith(".dylib")]
-          debs = [a["browser_download_url"] for a in assets if a["name"].endswith(".deb")]
-          open("/tmp/substrate_url.txt", "w").write(dy[0] if dy else "")
-          open("/tmp/ellekit_deb.txt", "w").write(debs[0] if debs else "")
+          import json, os, urllib.request
+          token = os.environ.get("GH_TOKEN", "")
+          headers = {"User-Agent": "actions-build", "Accept": "application/vnd.github+json"}
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+          dy = debs = ""
+          try:
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/evelyneee/ellekit/releases/latest",
+                  headers=headers)
+              d = json.load(urllib.request.urlopen(req, timeout=30))
+              assets = d.get("assets", [])
+              dy_list = [a["browser_download_url"] for a in assets if "substrate" in a["name"].lower() and a["name"].endswith(".dylib")]
+              deb_list = [a["browser_download_url"] for a in assets if a["name"].endswith(".deb")]
+              dy = dy_list[0] if dy_list else ""
+              debs = deb_list[0] if deb_list else ""
+          except Exception as e:
+              print("api failed:", e)
+          open("/tmp/substrate_url.txt", "w").write(dy)
+          open("/tmp/ellekit_deb.txt", "w").write(debs)
           PY
           if [ -s /tmp/substrate_url.txt ]; then
             curl -fL --retry 3 -o layout/usr/lib/libsubstrate.dylib "$(cat /tmp/substrate_url.txt)"
-          else
+          elif [ -s /tmp/ellekit_deb.txt ]; then
             curl -fL --retry 3 -o /tmp/ellekit.deb "$(cat /tmp/ellekit_deb.txt)"
             rm -rf /tmp/ek && mkdir -p /tmp/ek
             dpkg-deb -x /tmp/ellekit.deb /tmp/ek
             SUB=$(find /tmp/ek -name 'libsubstrate*.dylib' | head -n1)
             test -n "$SUB"
             cp "$SUB" layout/usr/lib/libsubstrate.dylib
+          else
+            # fallback: tải thẳng qua github.com, không đụng api.github.com
+            curl -fL --retry 3 -o layout/usr/lib/libsubstrate.dylib \
+              https://github.com/evelyneee/ellekit/releases/latest/download/libsubstrate.dylib
           fi
           test -f layout/usr/lib/libsubstrate.dylib
 
