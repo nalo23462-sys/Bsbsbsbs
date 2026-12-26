@@ -1,5 +1,5 @@
-# language: YAML, file: .github/workflows/build.yml
-name: Build dylib
+# language: YAML, file: .github/workflows/build-ipa.yml
+name: build-discord-tweak-ipa
 
 on:
   push:
@@ -13,7 +13,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
