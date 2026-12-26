@@ -52,6 +52,20 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p layout/usr/lib
+          fetch() {
+            local url="$1" out="$2"
+            for i in 1 2 3 4 5; do
+              echo "download attempt $i: $url"
+              if curl --http1.1 -fL --connect-timeout 30 --max-time 600 \
+                -H "User-Agent: actions-build" -o "$out" "$url"; then
+                return 0
+              fi
+              code=$?
+              echo "curl failed with exit $code"
+              sleep $((i * 5))
+            done
+            return 1
+          }
           python3 - <<'PY'
           import json, os, urllib.request
           token = os.environ.get("GH_TOKEN", "")
@@ -75,18 +89,16 @@ jobs:
           open("/tmp/ellekit_deb.txt", "w").write(debs)
           PY
           if [ -s /tmp/substrate_url.txt ]; then
-            curl -fL --retry 3 -o layout/usr/lib/libsubstrate.dylib "$(cat /tmp/substrate_url.txt)"
+            fetch "$(cat /tmp/substrate_url.txt)" layout/usr/lib/libsubstrate.dylib
           elif [ -s /tmp/ellekit_deb.txt ]; then
-            curl -fL --retry 3 -o /tmp/ellekit.deb "$(cat /tmp/ellekit_deb.txt)"
+            fetch "$(cat /tmp/ellekit_deb.txt)" /tmp/ellekit.deb
             rm -rf /tmp/ek && mkdir -p /tmp/ek
             dpkg-deb -x /tmp/ellekit.deb /tmp/ek
             SUB=$(find /tmp/ek -name 'libsubstrate*.dylib' | head -n1)
             test -n "$SUB"
             cp "$SUB" layout/usr/lib/libsubstrate.dylib
           else
-            # fallback: tải thẳng qua github.com, không đụng api.github.com
-            curl -fL --retry 3 -o layout/usr/lib/libsubstrate.dylib \
-              https://github.com/evelyneee/ellekit/releases/latest/download/libsubstrate.dylib
+            fetch "https://github.com/evelyneee/ellekit/releases/latest/download/libsubstrate.dylib" layout/usr/lib/libsubstrate.dylib
           fi
           test -f layout/usr/lib/libsubstrate.dylib
 
@@ -117,7 +129,16 @@ jobs:
             echo "IPA_URL rỗng — thêm secret DISCORD_IPA_URL hoặc đổi dòng IPA_URL ở env"
             exit 1
           fi
-          curl -fL --retry 3 -o discord.ipa "$IPA_URL"
+          for i in 1 2 3 4 5; do
+            echo "ipa attempt $i"
+            if curl --http1.1 -fL --connect-timeout 30 --max-time 900 \
+              -H "User-Agent: actions-build" -o discord.ipa "$IPA_URL"; then
+              break
+            fi
+            code=$?
+            echo "curl failed with exit $code"
+            sleep $((i * 5))
+          done
           test -s discord.ipa
 
       - name: Install injector (lief)
