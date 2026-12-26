@@ -1,0 +1,10 @@
+# language: Control, file: control
+Package: com.janicord.discordtweak
+Name: Janicord Discord Tweak
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: Native audio DSP for Discord voice — gain, 10-band EQ, reverb, soft clip
+Maintainer: janicord
+Author: janicord
+Section: Tweaks
+Depends: mobilesubstrate
