@@ -1,0 +1,6 @@
+<!-- language: XML, file: DiscordTweak.plist -->
+{
+    Filter = {
+        Bundles = ( "com.hammerandchisel.discord" );
+    };
+}
