@@ -9,6 +9,6 @@ TWEAK_NAME = DiscordTweak
 DiscordTweak_FILES = Tweak.xm Process.mm MusicMenu.m
 DiscordTweak_CFLAGS = -fobjc-arc -std=c++17 -Wno-deprecated-declarations -I$(THEOS_PROJECT_DIR)
 DiscordTweak_FRAMEWORKS = Foundation UIKit AudioToolbox
-DiscordTweak_LDFLAGS = -L$(THEOS_PROJECT_DIR)/libs -lsubstrate
+DiscordTweak_LDFLAGS = -Wl,-undefined,dynamic_lookup
 
 include $(THEOS_MAKE_PATH)/tweak.mk
