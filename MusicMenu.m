@@ -7,6 +7,15 @@ static const float kFreqs[10] = {80,120,250,500,1000,2000,4000,6000,10000,12000}
 // Thứ tự: 10 band EQ (dB), pitch (cent), reverb %, echo %, distortion %, âm lượng
 enum { kPitch = 10, kReverb, kEcho, kDist, kVolume, kCount };
 
+@interface MenuWindow : UIWindow
+@end
+@implementation MenuWindow
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
+    UIView *v = [super hitTest:p withEvent:e];
+    return (v == self || v == self.rootViewController.view) ? nil : v;
+}
+@end
+
 @interface MusicMenu : NSObject <UIDocumentPickerDelegate>
 @property UIButton *bubble;
 @property UIScrollView *panel;
@@ -21,7 +30,7 @@ enum { kPitch = 10, kReverb, kEcho, kDist, kVolume, kCount };
 @property AVAudioUnitReverb *reverb;
 @property AVAudioUnitEffect *limiter;
 @property AVAudioPCMBuffer *buffer;
-@property (weak) UIWindow *window;
+@property UIWindow *window;
 @end
 
 @implementation MusicMenu
@@ -66,7 +75,15 @@ enum { kPitch = 10, kReverb, kEcho, kDist, kVolume, kCount };
 
 - (void)attach:(UIWindow *)w {
     if (self.bubble) return;
-    self.window = w;
+    MenuWindow *own = [[MenuWindow alloc] initWithWindowScene:w.windowScene];
+    own.frame = w.bounds;
+    own.windowLevel = UIWindowLevelAlert + 1;
+    own.backgroundColor = UIColor.clearColor;
+    own.rootViewController = [UIViewController new];
+    own.rootViewController.view.backgroundColor = UIColor.clearColor;
+    own.hidden = NO;
+    self.window = own;
+    UIView *root = own.rootViewController.view;
     [self setupAudio];
     self.bubble = [self button:@"♫" action:@selector(toggle)];
     self.bubble.layer.zPosition = 10000;
@@ -81,7 +98,10 @@ enum { kPitch = 10, kReverb, kEcho, kDist, kVolume, kCount };
     stack.spacing = 8;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     self.title = [UILabel new];
-    self.title.text = @"Chưa chọn bài";
+    self.title.text = @"☰ Chưa chọn bài";
+    self.title.userInteractionEnabled = YES;
+    [self.title.heightAnchor constraintEqualToConstant:36].active = YES;
+    [self.title addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragPanel:)]];
     for (UIView *v in @[self.title, [self button:@"Chọn nhạc" action:@selector(pick)],
                         [self button:@"Phát / Tạm dừng" action:@selector(playPause)]])
         [stack addArrangedSubview:v];
@@ -108,7 +128,7 @@ enum { kPitch = 10, kReverb, kEcho, kDist, kVolume, kCount };
     }
 
     CGRect r = w.bounds;
-    self.panel = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 130, r.size.width - 24, r.size.height - 180)];
+    self.panel = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 130, r.size.width - 24, MIN(r.size.height - 180, 440))];
     self.panel.backgroundColor = UIColor.secondarySystemBackgroundColor;
     self.panel.layer.cornerRadius = 16;
     self.panel.hidden = YES;
@@ -120,8 +140,8 @@ enum { kPitch = 10, kReverb, kEcho, kDist, kVolume, kCount };
         [stack.bottomAnchor constraintEqualToAnchor:c.bottomAnchor constant:-12],
         [stack.leadingAnchor constraintEqualToAnchor:f.leadingAnchor constant:12],
         [stack.trailingAnchor constraintEqualToAnchor:f.trailingAnchor constant:-12]]];
-    [w addSubview:self.panel];
-    [w addSubview:self.bubble];
+    [root addSubview:self.panel];
+    [root addSubview:self.bubble];
     [self apply];
 }
 
@@ -159,10 +179,14 @@ enum { kPitch = 10, kReverb, kEcho, kDist, kVolume, kCount };
 
 - (void)toggle {
     self.panel.hidden = !self.panel.hidden;
-    [self.window bringSubviewToFront:self.panel];
-    [self.window bringSubviewToFront:self.bubble];
 }
 - (void)drag:(UIPanGestureRecognizer *)g { g.view.center = [g locationInView:g.view.superview]; }
+
+- (void)dragPanel:(UIPanGestureRecognizer *)g {
+    CGPoint t = [g translationInView:self.panel.superview];
+    self.panel.center = CGPointMake(self.panel.center.x + t.x, self.panel.center.y + t.y);
+    [g setTranslation:CGPointZero inView:self.panel.superview];
+}
 
 - (void)start {
     if (!self.buffer) return;
