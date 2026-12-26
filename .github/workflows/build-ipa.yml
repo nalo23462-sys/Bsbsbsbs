@@ -1,107 +1,182 @@
-# language: YAML, file: .github/workflows/build-ipa.yml
-name: build-discord-tweak-ipa
+name: build-ipa
 
 on:
   push:
-    branches: [main]
   workflow_dispatch:
-    inputs:
-      discord_ipa_url:
-        description: "URL IPA Discord đã giải mã (bỏ trống nếu chỉ build .deb)"
-        required: false
-        type: string
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-14
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+      IPA_URL: ${{ secrets.DISCORD_IPA_URL }}
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Theos + Homebrew
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/theos
+            ~/Library/Caches/Homebrew
+          key: theos-${{ runner.os }}-${{ hashFiles('Makefile', 'control') }}
 
       - name: Setup Theos
-        uses: Randomblock1/theos-action@v1
+        run: |
+          set -euo pipefail
+          brew unlink openssl@1.1 2>/dev/null || true
+          brew install openssl@3 2>/dev/null || true
+          brew link --overwrite openssl@3 2>/dev/null || true
+          brew install ldid 2>/dev/null || true
+          brew link --overwrite ldid 2>/dev/null || true
+          brew install dpkg xz 2>/dev/null || true
+          command -v ldid
+          command -v dpkg-deb
+          if [ ! -d "$HOME/theos" ]; then
+            git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+            mkdir -p "$HOME/theos/sdks"
+            git clone --depth 1 https://github.com/theos/sdks.git /tmp/sdks || true
+            if [ -d /tmp/sdks ]; then
+              find /tmp/sdks -maxdepth 1 -name '*.sdk' -exec cp -R {} "$HOME/theos/sdks/" \;
+            fi
+          fi
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
 
       - name: Fetch libsubstrate.dylib từ ElleKit
         run: |
           set -euo pipefail
-          mkdir -p libs
-
-          if curl -L --fail --silent --show-error \
-               -o libs/libsubstrate.dylib \
-               "https://github.com/tealbathingsuit/ellekit/releases/latest/download/libsubstrate.dylib"; then
-            echo "got direct libsubstrate.dylib"
-            ls -l libs/libsubstrate.dylib
-            exit 0
-          fi
-
-          TAG=$(curl -sI https://github.com/tealbathingsuit/ellekit/releases/latest \
-                | tr -d '\r' | awk 'tolower($1)=="location:"{print $2}' | sed 's|.*/||')
-          echo "latest tag: $TAG"
-          test -n "$TAG"
-
-          EXPANDED="https://github.com/tealbathingsuit/ellekit/releases/expanded_assets/$TAG"
-          ASSET=$(curl -sL "$EXPANDED" \
-                  | grep -oE 'href="[^"]+"' \
-                  | sed 's/href="//;s/"//' \
-                  | grep -E '\.(deb|dylib)$' \
-                  | head -n1)
-          echo "asset: $ASSET"
-          test -n "$ASSET"
-
-          URL="https://github.com$ASSET"
-          curl -L --fail -o ellekit_asset "$URL"
-
-          if echo "$ASSET" | grep -q '\.dylib$'; then
-            cp ellekit_asset libs/libsubstrate.dylib
+          mkdir -p layout/usr/lib
+          python3 - <<'PY'
+          import json, urllib.request
+          req = urllib.request.Request(
+              "https://api.github.com/repos/evelyneee/ellekit/releases/latest",
+              headers={"User-Agent": "curl"})
+          d = json.load(urllib.request.urlopen(req))
+          assets = d.get("assets", [])
+          dy = [a["browser_download_url"] for a in assets if "substrate" in a["name"].lower() and a["name"].endswith(".dylib")]
+          debs = [a["browser_download_url"] for a in assets if a["name"].endswith(".deb")]
+          open("/tmp/substrate_url.txt", "w").write(dy[0] if dy else "")
+          open("/tmp/ellekit_deb.txt", "w").write(debs[0] if debs else "")
+          PY
+          if [ -s /tmp/substrate_url.txt ]; then
+            curl -fL --retry 3 -o layout/usr/lib/libsubstrate.dylib "$(cat /tmp/substrate_url.txt)"
           else
-            if ! command -v dpkg-deb >/dev/null 2>&1; then brew install dpkg; fi
-            dpkg-deb -x ellekit_asset ellekit_out
-            SUB=$(find ellekit_out -name 'libsubstrate.dylib' | head -n1)
-            if [ -z "$SUB" ]; then SUB=$(find ellekit_out -name 'libellekit.dylib' | head -n1); fi
+            curl -fL --retry 3 -o /tmp/ellekit.deb "$(cat /tmp/ellekit_deb.txt)"
+            rm -rf /tmp/ek && mkdir -p /tmp/ek
+            dpkg-deb -x /tmp/ellekit.deb /tmp/ek
+            SUB=$(find /tmp/ek -name 'libsubstrate*.dylib' | head -n1)
             test -n "$SUB"
-            cp -L "$SUB" libs/libsubstrate.dylib
+            cp "$SUB" layout/usr/lib/libsubstrate.dylib
           fi
-          ls -l libs/libsubstrate.dylib
+          test -f layout/usr/lib/libsubstrate.dylib
 
       - name: Build tweak .deb
         run: |
-          make clean
+          set -euo pipefail
           make package FINALPACKAGE=1
-          ls -l packages/
+          ls -la packages/
 
       - name: Resolve deb path
-        id: deb
         run: |
-          DEB=$(ls packages/*.deb | head -n1)
-          echo "path=$DEB" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          DEB=$(find packages -name '*.deb' | head -n1)
+          test -n "$DEB"
+          echo "DEB_PATH=$DEB" >> "$GITHUB_ENV"
+          echo "deb: $DEB"
 
-      - uses: actions/upload-artifact@v4
+      - name: Run actions/upload-artifact@v4
+        uses: actions/upload-artifact@v4
         with:
-          name: DiscordTweak-deb
-          path: ${{ steps.deb.outputs.path }}
+          name: tweak-deb
+          path: ${{ env.DEB_PATH }}
 
       - name: Download decrypted Discord IPA
-        if: ${{ inputs.discord_ipa_url != '' }}
-        run: curl -L --fail "${{ inputs.discord_ipa_url }}" -o Discord.ipa
-
-      - name: Install Cyan
-        if: ${{ inputs.discord_ipa_url != '' }}
         run: |
-          python3 -m venv .venv
-          . .venv/bin/activate
-          pip install --upgrade pip
-          pip install git+https://github.com/asdfzxcvbn/Cyan.git
+          set -euo pipefail
+          if [ -z "${IPA_URL:-}" ]; then
+            echo "IPA_URL rỗng — thêm secret DISCORD_IPA_URL hoặc đổi dòng IPA_URL ở env"
+            exit 1
+          fi
+          curl -fL --retry 3 -o discord.ipa "$IPA_URL"
+          test -s discord.ipa
+
+      - name: Install injector (lief)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet lief
 
       - name: Inject tweak into IPA
-        if: ${{ inputs.discord_ipa_url != '' }}
         run: |
-          . .venv/bin/activate
-          cyan -i Discord.ipa -o Discord_Tweaked.ipa \
-            -f "${{ steps.deb.outputs.path }}" \
-            -l libs/libsubstrate.dylib
-          ls -l Discord_Tweaked.ipa
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, plistlib, shutil, subprocess, zipfile
+          from pathlib import Path
+          import lief
 
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.discord_ipa_url != '' }}
+          out_ipa = "discord-cyan.ipa"
+          work = Path("ipa_work")
+          shutil.rmtree(work, ignore_errors=True)
+          work.mkdir()
+          subprocess.run(["unzip", "-q", "discord.ipa", "-d", str(work)], check=True)
+
+          apps = glob.glob(str(work / "Payload" / "*.app"))
+          assert apps, "no .app trong IPA"
+          app = Path(apps[0])
+          info = plistlib.loads((app / "Info.plist").read_bytes())
+          exe = app / info["CFBundleExecutable"]
+
+          debs = sorted(glob.glob("packages/*.deb"))
+          assert debs, "khong co .deb"
+          tw = Path("tweak_extract")
+          shutil.rmtree(tw, ignore_errors=True)
+          tw.mkdir()
+          subprocess.run(["dpkg-deb", "-x", debs[0], str(tw)], check=True)
+          dylibs = glob.glob(str(tw / "**" / "*.dylib"), recursive=True)
+          assert dylibs, "khong co dylib trong deb"
+          dylib = Path(dylibs[0])
+
+          fw = app / "Frameworks"
+          fw.mkdir(exist_ok=True)
+          dst = fw / dylib.name
+          shutil.copy2(dylib, dst)
+
+          archs = subprocess.check_output(["lipo", "-archs", str(exe)], text=True).split()
+          thin = exe.with_name(exe.name + ".thin")
+          if len(archs) > 1:
+              arch = "arm64" if "arm64" in archs else archs[0]
+              subprocess.run(["lipo", str(exe), "-thin", arch, "-output", str(thin)], check=True)
+              target = thin
+          else:
+              target = exe
+
+          binary = lief.MachO.parse(str(target)).at(0)
+          if binary.has_code_signature:
+              binary.remove_signature()
+          binary.add_library(f"@executable_path/Frameworks/{dylib.name}")
+          binary.write(str(target))
+          if thin.exists():
+              shutil.move(str(thin), str(exe))
+
+          subprocess.run(["ldid", "-S", str(dst)], check=True)
+          subprocess.run(["ldid", "-S", str(exe)], check=True)
+
+          if Path(out_ipa).exists():
+              Path(out_ipa).unlink()
+          with zipfile.ZipFile(out_ipa, "w", zipfile.ZIP_DEFLATED) as z:
+              for p in (work / "Payload").rglob("*"):
+                  z.write(p, p.relative_to(work))
+          print("written", out_ipa)
+          PY
+          test -s discord-cyan.ipa
+
+      - name: Run actions/upload-artifact@v4
+        uses: actions/upload-artifact@v4
         with:
-          name: Discord_Tweaked_IPA
-          path: Discord_Tweaked.ipa
+          name: injected-ipa
+          path: discord-cyan.ipa
