@@ -1,12 +1,14 @@
-# language: YAML, file: .github/workflows/build-ipa.yml
-name: build-discord-tweak-ipa
+# language: YAML, file: .github/workflows/build.yml
+name: Build dylib
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       discord_ipa_url:
-        description: "Direct URL to decrypted Discord IPA (arm64, iOS 15+)"
-        required: true
+        description: "URL IPA Discord đã giải mã (bỏ trống nếu chỉ build .deb)"
+        required: false
         type: string
 
 jobs:
@@ -17,6 +19,19 @@ jobs:
 
       - name: Setup Theos
         uses: Randomblock1/theos-action@v1
+
+      - name: Fetch ElleKit libsubstrate.dylib
+        run: |
+          URL=$(curl -s https://api.github.com/repos/tealbathingsuit/ellekit/releases/latest \
+                | python3 -c "import sys,json;d=json.load(sys.stdin);print([a['browser_download_url'] for a in d['assets'] if a['name'].endswith('.deb')][0])")
+          curl -L --fail -o ellekit.deb "$URL"
+          dpkg-deb -x ellekit.deb ellekit_out
+          SUB=$(find ellekit_out -name 'libsubstrate.dylib' | head -n1)
+          if [ -z "$SUB" ]; then SUB=$(find ellekit_out -name 'libellekit.dylib' | head -n1); fi
+          test -n "$SUB"
+          mkdir -p libs
+          cp -L "$SUB" libs/libsubstrate.dylib
+          ls -l libs/
 
       - name: Build tweak .deb
         run: |
@@ -35,39 +50,29 @@ jobs:
           name: DiscordTweak-deb
           path: ${{ steps.deb.outputs.path }}
 
-      - name: Fetch ElleKit libsubstrate
-        run: |
-          URL=$(curl -s https://api.github.com/repos/tealbathingsuit/ellekit/releases/latest \
-                | python3 -c "import sys,json;d=json.load(sys.stdin);print([a['browser_download_url'] for a in d['assets'] if a['name'].endswith('.deb')][0])")
-          echo "ellekit: $URL"
-          curl -L --fail -o ellekit.deb "$URL"
-          brew install dpkg >/dev/null 2>&1 || true
-          dpkg-deb -x ellekit.deb ellekit_out
-          SUB=$(find ellekit_out -name 'libsubstrate.dylib' | head -n1)
-          if [ -z "$SUB" ]; then SUB=$(find ellekit_out -name 'libellekit.dylib' | head -n1); fi
-          if [ -z "$SUB" ]; then echo "no substrate dylib found"; find ellekit_out -type f; exit 1; fi
-          cp -L "$SUB" libsubstrate.dylib
-          ls -l libsubstrate.dylib
-
       - name: Download decrypted Discord IPA
+        if: ${{ inputs.discord_ipa_url != '' }}
         run: curl -L --fail "${{ inputs.discord_ipa_url }}" -o Discord.ipa
 
       - name: Install Cyan
+        if: ${{ inputs.discord_ipa_url != '' }}
         run: |
           python3 -m venv .venv
           . .venv/bin/activate
           pip install --upgrade pip
           pip install git+https://github.com/asdfzxcvbn/Cyan.git
 
-      - name: Inject tweak
+      - name: Inject tweak into IPA
+        if: ${{ inputs.discord_ipa_url != '' }}
         run: |
           . .venv/bin/activate
-          DEB="${{ steps.deb.outputs.path }}"
-          cyan -h || true
-          cyan -i Discord.ipa -o Discord_Tweaked.ipa -f "$DEB" -l libsubstrate.dylib
+          cyan -i Discord.ipa -o Discord_Tweaked.ipa \
+            -f "${{ steps.deb.outputs.path }}" \
+            -l libs/libsubstrate.dylib
           ls -l Discord_Tweaked.ipa
 
       - uses: actions/upload-artifact@v4
+        if: ${{ inputs.discord_ipa_url != '' }}
         with:
           name: Discord_Tweaked_IPA
           path: Discord_Tweaked.ipa
