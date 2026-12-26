@@ -20,18 +20,49 @@ jobs:
       - name: Setup Theos
         uses: Randomblock1/theos-action@v1
 
-      - name: Fetch ElleKit libsubstrate.dylib
+      - name: Fetch libsubstrate.dylib từ ElleKit
         run: |
-          URL=$(curl -s https://api.github.com/repos/tealbathingsuit/ellekit/releases/latest \
-                | python3 -c "import sys,json;d=json.load(sys.stdin);print([a['browser_download_url'] for a in d['assets'] if a['name'].endswith('.deb')][0])")
-          curl -L --fail -o ellekit.deb "$URL"
-          dpkg-deb -x ellekit.deb ellekit_out
-          SUB=$(find ellekit_out -name 'libsubstrate.dylib' | head -n1)
-          if [ -z "$SUB" ]; then SUB=$(find ellekit_out -name 'libellekit.dylib' | head -n1); fi
-          test -n "$SUB"
+          set -euo pipefail
           mkdir -p libs
-          cp -L "$SUB" libs/libsubstrate.dylib
-          ls -l libs/
+
+          # thử asset tên đúng trước, khỏi scrape
+          if curl -L --fail --silent --show-error \
+               -o libs/libsubstrate.dylib \
+               "https://github.com/tealbathingsuit/ellekit/releases/latest/download/libsubstrate.dylib"; then
+            echo "got direct libsubstrate.dylib"
+            ls -l libs/libsubstrate.dylib
+            exit 0
+          fi
+
+          # fallback: scrape trang release, không dùng API
+          TAG=$(curl -sI https://github.com/tealbathingsuit/ellekit/releases/latest \
+                | tr -d '\r' | awk 'tolower($1)=="location:"{print $2}' | sed 's|.*/||')
+          echo "latest tag: $TAG"
+          test -n "$TAG"
+
+          EXPANDED="https://github.com/tealbathingsuit/ellekit/releases/expanded_assets/$TAG"
+          ASSET=$(curl -sL "$EXPANDED" \
+                  | grep -oE 'href="[^"]+"' \
+                  | sed 's/href="//;s/"//' \
+                  | grep -E '\.(deb|dylib)$' \
+                  | head -n1)
+          echo "asset: $ASSET"
+          test -n "$ASSET"
+
+          URL="https://github.com$ASSET"
+          curl -L --fail -o ellekit_asset "$URL"
+
+          if echo "$ASSET" | grep -q '\.dylib$'; then
+            cp ellekit_asset libs/libsubstrate.dylib
+          else
+            if ! command -v dpkg-deb >/dev/null 2>&1; then brew install dpkg; fi
+            dpkg-deb -x ellekit_asset ellekit_out
+            SUB=$(find ellekit_out -name 'libsubstrate.dylib' | head -n1)
+            if [ -z "$SUB" ]; then SUB=$(find ellekit_out -name 'libellekit.dylib' | head -n1); fi
+            test -n "$SUB"
+            cp -L "$SUB" libs/libsubstrate.dylib
+          fi
+          ls -l libs/libsubstrate.dylib
 
       - name: Build tweak .deb
         run: |
